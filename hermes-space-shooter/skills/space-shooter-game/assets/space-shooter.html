@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>에르메스 스페이스 슈터</title>
+<meta name="claude:search" content="A small original arcade space shooter game played in the browser. The player moves a ship left and right at the bottom of the screen and shoots waves of winged enemies that fly into formation, sway and dive. Dark starfield, colorful sprites, score, lives and wave counter. Similar to classic fixed-shooter arcade games.">
+<style>
+  html,body{margin:0;height:100%;background:#05060f;color:#e8ecff;font-family:system-ui,sans-serif;overflow:hidden;touch-action:none}
+  #wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%}
+  canvas{background:#05060f;border:1px solid #2a2f55;max-width:100vw;max-height:80vh}
+  #hud{margin:6px 0;font-size:15px}
+  #help{font-size:12px;opacity:.7;margin-top:6px;text-align:center}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">점수 <b id="score">0</b> · 목숨 <b id="lives">3</b> · 단계 <b id="wave">1</b></div>
+  <canvas id="c" width="360" height="560"></canvas>
+  <div id="help">PC: ← → 이동, 스페이스 발사 · 휴대폰: 화면을 좌우로 끌면 이동, 자동 발사<br>시작/재시작: 클릭하거나 엔터</div>
+</div>
+<script>
+// ===== 설정 값 (여기 숫자를 바꿔 보세요) =====
+const PLAYER_SPEED = 4;      // 내 우주선 이동 속도
+const BULLET_SPEED = 7;      // 내 총알 속도
+const FIRE_DELAY   = 250;    // 연사 간격 (밀리초)
+const ENEMY_ROWS   = 4;      // 적 줄 수
+const ENEMY_COLS   = 7;      // 적 칸 수
+const DIVE_CHANCE  = 0.004;  // 적이 돌진할 확률 (프레임당)
+const ENEMY_FIRE   = 0.002;  // 적이 총을 쏠 확률 (프레임당)
+
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const W = cv.width, H = cv.height;
+let player, bullets, enemies, ebullets, stars, particles, score, lives, wave, state, lastShot, keys = {}, touchX = null, t = 0;
+
+stars = Array.from({length: 70}, () => ({x: Math.random()*W, y: Math.random()*H, s: Math.random()*2+0.5}));
+
+function reset() {
+  player = {x: W/2, y: H-50, w: 26, h: 20, inv: 0};
+  bullets = []; ebullets = []; particles = [];
+  score = 0; lives = 3; wave = 1; lastShot = 0;
+  spawnWave(); state = 'play';
+}
+
+function spawnWave() {
+  enemies = [];
+  for (let r = 0; r < ENEMY_ROWS; r++)
+    for (let c = 0; c < ENEMY_COLS; c++) {
+      const hx = 40 + c * 46, hy = 60 + r * 38;
+      enemies.push({hx, hy, x: hx, y: -40 - r*30 - c*8, w: 22, h: 16, type: r, mode: 'enter', a: 0});
+    }
+}
+
+function shoot() {
+  const now = performance.now();
+  if (now - lastShot < FIRE_DELAY) return;
+  lastShot = now;
+  bullets.push({x: player.x, y: player.y - 12});
+}
+
+function boom(x, y, col) {
+  for (let i = 0; i < 14; i++)
+    particles.push({x, y, vx: (Math.random()-0.5)*4, vy: (Math.random()-0.5)*4, life: 30, col});
+}
+
+function hit(a, b) {
+  return Math.abs(a.x - b.x) < (a.w||4)/2 + (b.w||4)/2 && Math.abs(a.y - b.y) < (a.h||8)/2 + (b.h||8)/2;
+}
+
+function update() {
+  t++;
+  stars.forEach(s => { s.y += s.s; if (s.y > H) { s.y = 0; s.x = Math.random()*W; } });
+  particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life--; });
+  particles = particles.filter(p => p.life > 0);
+  if (state !== 'play') return;
+
+  // 이동
+  if (keys.ArrowLeft) player.x -= PLAYER_SPEED;
+  if (keys.ArrowRight) player.x += PLAYER_SPEED;
+  if (touchX !== null) { player.x += Math.sign(touchX - player.x) * Math.min(PLAYER_SPEED*1.5, Math.abs(touchX - player.x)); shoot(); }
+  player.x = Math.max(16, Math.min(W-16, player.x));
+  if (keys[' ']) shoot();
+  if (player.inv > 0) player.inv--;
+
+  bullets.forEach(b => b.y -= BULLET_SPEED);
+  bullets = bullets.filter(b => b.y > -10);
+  ebullets.forEach(b => { b.y += b.vy; b.x += b.vx; });
+  ebullets = ebullets.filter(b => b.y < H + 10);
+
+  const sway = Math.sin(t / 40) * 20;
+  const diveBoost = 1 + (wave - 1) * 0.3;
+  enemies.forEach(e => {
+    const tx = e.hx + sway, ty = e.hy;
+    if (e.mode === 'enter') {
+      e.x += (tx - e.x) * 0.05; e.y += (ty - e.y) * 0.05;
+      if (Math.abs(e.y - ty) < 1) e.mode = 'hold';
+    } else if (e.mode === 'hold') {
+      e.x = tx; e.y = ty;
+      if (Math.random() < DIVE_CHANCE * diveBoost) { e.mode = 'dive'; e.a = 0; e.dir = player.x > e.x ? 1 : -1; }
+    } else if (e.mode === 'dive') {
+      e.a += 0.05;
+      e.y += 3 * diveBoost;
+      e.x += Math.sin(e.a) * 3 * e.dir;
+      if (e.y > H + 20) { e.y = -20; e.mode = 'enter'; }
+    }
+    if (e.mode !== 'enter' && Math.random() < ENEMY_FIRE * diveBoost) {
+      const dx = player.x - e.x, dy = player.y - e.y, d = Math.hypot(dx, dy) || 1;
+      ebullets.push({x: e.x, y: e.y + 8, vx: dx/d*1.5, vy: Math.max(2.5, dy/d*3.5)});
+    }
+  });
+
+  // 충돌: 내 총알 vs 적
+  bullets.forEach(b => enemies.forEach(e => {
+    if (!b.dead && !e.dead && hit({x:b.x,y:b.y,w:4,h:10}, e)) {
+      b.dead = e.dead = true;
+      score += e.mode === 'dive' ? 150 : 50;
+      boom(e.x, e.y, ['#ff5c8a','#ffb547','#5cf2ff','#9b7bff'][e.type % 4]);
+    }
+  }));
+  bullets = bullets.filter(b => !b.dead);
+  enemies = enemies.filter(e => !e.dead);
+
+  // 충돌: 적/적 총알 vs 나
+  if (player.inv === 0) {
+    const pb = {x: player.x, y: player.y, w: player.w-6, h: player.h-6};
+    if (ebullets.some(b => hit({x:b.x,y:b.y,w:4,h:8}, pb)) || enemies.some(e => hit(e, pb))) {
+      lives--; boom(player.x, player.y, '#ffffff'); player.inv = 120;
+      ebullets = [];
+      if (lives <= 0) state = 'over';
+    }
+  }
+
+  if (enemies.length === 0) { wave++; spawnWave(); }
+  document.getElementById('score').textContent = score;
+  document.getElementById('lives').textContent = lives;
+  document.getElementById('wave').textContent = wave;
+}
+
+// ===== 그리기 =====
+function drawPlayer() {
+  if (player.inv && Math.floor(player.inv / 6) % 2) return;
+  g.save(); g.translate(player.x, player.y);
+  g.fillStyle = '#e8ecff';
+  g.beginPath(); g.moveTo(0,-12); g.lineTo(12,10); g.lineTo(0,5); g.lineTo(-12,10); g.closePath(); g.fill();
+  g.fillStyle = '#ff9d3c'; g.fillRect(-3, 8, 6, 4 + (t % 6 < 3 ? 2 : 0));
+  g.restore();
+}
+
+function drawEnemy(e) {
+  const cols = ['#ff5c8a','#ffb547','#5cf2ff','#9b7bff'];
+  g.save(); g.translate(e.x, e.y);
+  g.fillStyle = cols[e.type % 4];
+  const flap = Math.sin(t / 6 + e.hx) * 3;
+  g.beginPath(); g.ellipse(0, 0, 8, 6, 0, 0, Math.PI*2); g.fill();          // 몸통
+  g.fillRect(-12, -2 + flap, 6, 4); g.fillRect(6, -2 - flap, 6, 4);        // 날개
+  g.fillStyle = '#05060f'; g.fillRect(-4, -2, 2, 2); g.fillRect(2, -2, 2, 2); // 눈
+  g.restore();
+}
+
+function draw() {
+  g.fillStyle = '#05060f'; g.fillRect(0, 0, W, H);
+  stars.forEach(s => { g.fillStyle = `rgba(255,255,255,${s.s/2.5})`; g.fillRect(s.x, s.y, s.s, s.s); });
+  enemies.forEach(drawEnemy);
+  g.fillStyle = '#fff36b'; bullets.forEach(b => g.fillRect(b.x-2, b.y-6, 4, 10));
+  g.fillStyle = '#ff6b6b'; ebullets.forEach(b => g.fillRect(b.x-2, b.y-4, 4, 8));
+  particles.forEach(p => { g.globalAlpha = p.life/30; g.fillStyle = p.col; g.fillRect(p.x, p.y, 3, 3); });
+  g.globalAlpha = 1;
+  if (state === 'play') drawPlayer();
+  g.textAlign = 'center'; g.fillStyle = '#e8ecff';
+  if (state === 'title') { g.font = 'bold 26px system-ui'; g.fillText('에르메스 스페이스 슈터', W/2, H/2 - 20); g.font = '15px system-ui'; g.fillText('클릭하거나 엔터를 눌러 시작', W/2, H/2 + 16); }
+  if (state === 'over')  { g.font = 'bold 28px system-ui'; g.fillText('게임 오버', W/2, H/2 - 20); g.font = '15px system-ui'; g.fillText(`점수 ${score} · 클릭하면 다시 시작`, W/2, H/2 + 16); }
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+// ===== 입력 =====
+addEventListener('keydown', e => { keys[e.key] = true; if (e.key === ' ') e.preventDefault(); if (e.key === 'Enter' && state !== 'play') reset(); });
+addEventListener('keyup', e => keys[e.key] = false);
+function toCanvasX(clientX) { const r = cv.getBoundingClientRect(); return (clientX - r.left) * W / r.width; }
+cv.addEventListener('pointerdown', e => { if (state !== 'play') { reset(); return; } if (e.pointerType !== 'mouse') touchX = toCanvasX(e.clientX); else shoot(); });
+cv.addEventListener('pointermove', e => { if (touchX !== null) touchX = toCanvasX(e.clientX); });
+addEventListener('pointerup', () => touchX = null);
+
+state = 'title'; enemies = []; bullets = []; ebullets = []; particles = []; player = {x: W/2, y: H-50, w: 26, h: 20, inv: 0}; score = 0; lives = 3; wave = 1;
+loop();
+</script>
+</body>
+</html>
